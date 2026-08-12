@@ -118,6 +118,63 @@
   gap: var(--space-2) var(--space-6);
 }
 
+/* ─── Include / Exclude columns ───────────────────────────────────────────── */
+
+.optionColumns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.section_include {
+  border-left: 3px solid var(--color-success);
+}
+
+.section_exclude {
+  border-left: 3px solid var(--color-danger);
+}
+
+.sectionMark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 2px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1;
+  vertical-align: -2px;
+}
+
+.section_include .sectionMark {
+  background: var(--color-success);
+  color: #fff;
+}
+
+.section_exclude .sectionMark {
+  background: var(--color-danger);
+  color: #fff;
+}
+
+.sectionNote {
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+  margin: calc(-1 * var(--space-2)) 0 var(--space-3);
+}
+
+.checkboxList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Right-align the `?` bubbles so they form a clean column. */
+.checkboxList .hint {
+  margin-left: auto;
+}
+
 .checkboxItem {
   display: flex;
   align-items: center;
@@ -137,6 +194,101 @@
   font-size: 13px;
   color: var(--color-text);
   font-weight: 400;
+  cursor: pointer;
+}
+
+/* ─── Tooltip ─────────────────────────────────────────────────────────────── */
+
+.hint {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
+  vertical-align: middle;
+}
+
+.hint:hover,
+.hint:focus-visible {
+  border-color: var(--color-secondary);
+  color: var(--color-secondary);
+  outline: none;
+}
+
+.hintBubble {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: -8px;
+  z-index: 20;
+  width: max-content;
+  max-width: 300px;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-primary);
+  color: #fff;
+  font-family: var(--font-primary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(3px);
+  transition: opacity 0.13s ease, transform 0.13s ease, visibility 0.13s;
+  pointer-events: none;
+}
+
+/* Right-hand grid column: anchor to the right edge so the bubble stays inside
+   the card instead of overflowing off-screen. */
+.hintBubble_right {
+  left: auto;
+  right: -8px;
+}
+
+.hint:hover .hintBubble,
+.hint:focus-visible .hintBubble,
+.hint:focus .hintBubble {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.hintBubble::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 12px;
+  border: 5px solid transparent;
+  border-top-color: var(--color-primary);
+}
+
+.hintBubble_right::after {
+  left: auto;
+  right: 12px;
+}
+
+.tabHint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-text-muted);
+  padding: var(--space-3) 0 0;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: var(--space-3);
 }
 
 /* ─── Filters ─────────────────────────────────────────────────────────────── */
@@ -516,6 +668,41 @@
   line-height: 1.7;
   white-space: pre-wrap;
   word-wrap: break-word;
+  margin: 0;
+}
+
+/* ─── Truncation notice & skip report ─────────────────────────────────────── */
+
+.truncNote {
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+  background: var(--color-bg);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.skipReport {
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  padding: var(--space-4) var(--space-6);
+}
+
+.skipList {
+  list-style: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1) var(--space-4);
+  font-size: 12.5px;
+  color: var(--color-text-muted);
+}
+
+.skipList strong {
+  color: var(--color-text);
+  font-family: var(--font-mono);
 }
 
 /* ─── Responsive ──────────────────────────────────────────────────────────── */
@@ -535,5 +722,23 @@
 
   .actions {
     grid-template-columns: 1fr;
+  }
+
+  /* Stack Include above Exclude rather than squeezing both. */
+  .optionColumns,
+  .skipList {
+    grid-template-columns: 1fr;
+  }
+
+  /* Both bubbles anchor right once the columns stack full-width. */
+  .hintBubble {
+    left: auto;
+    right: -8px;
+    max-width: min(300px, calc(100vw - 64px));
+  }
+
+  .hintBubble::after {
+    left: auto;
+    right: 12px;
   }
 }

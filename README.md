@@ -6,13 +6,15 @@ A React app that parses WordPress XML export files and extracts clean content �
 
 ## Features
 
-- **All post types** — auto-detects every `wp:post_type` in the file (post, page, download, edd_payment, edd_license, custom types)
-- **EDD support** — extracts structured data for EDD products (price, SKU, files), orders (total, gateway, email, transaction ID), and licenses (key, status, expiration)
+- **Every post type preserved** — auto-detects and keeps every `wp:post_type` in the file (post, page, download, edd_payment, and every plugin or theme type) until you deliberately filter to one
+- **Full EDD support** — sales, pricing, orders, licenses, discounts and logs, with every EDD meta key kept regardless of any cleaning option
 - **All taxonomies** — captures every taxonomy domain (`category`, `post_tag`, `download_category`, `product_cat`, etc.)
 - **Post meta** — extracts all `wp:postmeta` key/value pairs per item
-- **Attachments excluded by default** — opt-in checkbox to include them
-- **Flexible output** — Preview, JSON, and Markdown tabs
-- **Download or copy** — export the full JSON or copy it to clipboard
+- **Optional noise removal** — page-builder layouts, SEO plugin fields and WordPress internals, all opt-out
+- **Flexible output** — Preview, JSON, TOON, and Markdown tabs
+- **Token-efficient TOON** — roughly 30–55% fewer tokens than the same data as JSON
+- **Skip report** — shows exactly how many items were dropped and why
+- **Download or copy** — export the full file or copy it to clipboard
 
 ---
 
@@ -55,18 +57,42 @@ Drag and drop the `.xml` file onto the upload zone, or click **Choose XML File**
 
 ### 3. Set extraction options
 
+Options are split into two panels. Ticking something on the **left** adds it to the output; ticking something on the **right** strips it out. Every option has a `?` tooltip explaining what it does.
+
+**Include** — what ends up in the output
+
 | Option | Default | Description |
 |--------|---------|-------------|
-| Strip HTML tags | On | Removes all HTML markup from post content |
-| Remove shortcodes | On | Strips `[shortcode]` syntax from content |
-| Clean whitespace | On | Collapses extra spaces and line breaks |
-| Include metadata | On | Includes taxonomies, post meta, and EDD fields in the output |
-| Include attachments | **Off** | Attachment post types are excluded by default |
+| IDs, slug, author, dates | On | Adds `postId`, `slug`, `author`, `postDate`, `parent`, `menuOrder`, `isSticky` |
+| Excerpts | On | Adds the hand-written excerpt as an `excerpt` field |
+| Taxonomies & custom fields | On | Includes taxonomies, post meta, and EDD fields |
+| Approved comments | On | Spam and pending comments are always skipped |
+| Attachments (media library) | On | Filenames and EXIF, no readable content |
+| Revisions | On | Full copies of a post saved on every update — usually the biggest thing in an export |
+| Items with no content | On | Keeps metadata-only records such as orders and licences |
+
+**Exclude** — what gets stripped out
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| HTML tags, scripts & styles | On | Keeps only readable text; deletes `<script>`/`<style>` blocks entirely |
+| Shortcodes | On | Strips `[shortcode]` syntax from content |
+| Extra whitespace | On | Collapses runs of spaces and line breaks |
+| Base64 images | On | Removes `data:image/...;base64,...` blobs embedded in content |
+| Page-builder meta | On | Elementor, WPBakery, Divi, Beaver Builder, Fusion, Oxygen, Brizy, Themify layout blobs |
+| SEO plugin meta | On | Yoast, Rank Math, All in One SEO, SEOPress fields |
+| WordPress internal meta | On | `_edit_lock`, `_thumbnail_id`, `_oembed_*`, transients, menu plumbing |
+| Serialized PHP meta | **Off** | Values like `a:3:{...}`. EDD data is always kept regardless |
+| Menus, templates & editor scaffolding | **Off** | `nav_menu_item`, `wp_template*`, `wp_block`, `custom_css`, `customize_changeset`, `oembed_cache`. Never applies to EDD types |
+
+> **Every post type is preserved by default.** Nothing is withheld on a guess about what you want — parse an export with the stock settings and the item count out equals the item count in. Narrow it deliberately with the Post Type dropdown or by unticking a box above.
+>
+> The **Exclude** options above (other than the last one) trim bytes *inside* an item; they never remove the item itself.
 
 ### 4. Filter (optional)
 
 - **Post Status** — filter to Published, Drafts, or Pending only
-- **Post Type** — populated automatically after parsing; pick a specific type (post, page, download, edd_payment, etc.) or leave as All Types
+- **Post Type** — populated automatically after parsing; pick a specific type (post, page, download, edd_payment, etc.) or leave as All Types. This is the intended way to narrow the output.
 
 ### 5. Parse
 
@@ -79,16 +105,38 @@ Click **Parse XML**. The stats bar will show:
 
 ### 6. Review output
 
-Three tabs are available:
+Four tabs are available:
 
 - **Preview** — card view with type badge, EDD fields, and a content snippet
-- **JSON Output** — full structured JSON of all extracted items
-- **Markdown** — plain-text Markdown formatted for LLM input
+- **JSON** — full structured JSON of all extracted items
+- **TOON** — the same data as compact tables, for feeding to a model
+- **Markdown** — plain-text Markdown, readable by humans
+
+Large exports are truncated on screen (first 100 preview cards, first 300k characters of text). Downloads and clipboard always contain everything.
 
 ### 7. Export
 
-- **Download JSON** — saves `wordpress-content-YYYY-MM-DD.json` to your downloads
-- **Copy to Clipboard** — copies the full JSON to paste anywhere
+- **Download JSON** — saves `wordpress-content-YYYY-MM-DD.json`
+- **Download TOON** — saves `wordpress-content-YYYY-MM-DD.toon`
+- **Copy** — copies the currently visible format to the clipboard
+
+---
+
+## JSON or TOON?
+
+| | JSON | TOON |
+|---|---|---|
+| Token cost | Baseline | ~30–55% fewer |
+| Lossless | Yes | No — nested values are flattened into cells |
+| Best for | Migrations, scripts, anything that reads the file back | Pasting into an LLM prompt |
+
+TOON writes each field name once in a header row and then lists values like a spreadsheet, instead of repeating every key on every record the way JSON does.
+
+That saving only materialises when the rows are uniform, so this app groups items by post type and flattens each group before encoding. Filtering to a single post type makes it more compact still. On a mixed test fixture TOON came out 34% smaller than JSON; on 200 uniform product rows, 54% smaller.
+
+One caveat worth knowing: handing TOON *non-uniform* data makes it **larger** than JSON, because it falls back to a verbose list form. That is why the TOON tab is a flattened projection rather than a direct encoding of the JSON.
+
+For long-form article content specifically, the Markdown tab is often the better prompt format — most of the bytes are prose, and TOON's saving applies to field names, not to the text itself. TOON's advantage is largest on record-shaped data: orders, licences, products.
 
 ---
 
@@ -105,6 +153,14 @@ Each extracted item has this structure:
   "type": "download",
   "content": "Plugin description text...",
   "wordCount": 42,
+  "postId": 20,
+  "slug": "my-plugin",
+  "author": "sagar",
+  "postDate": "2024-01-01 00:00:00",
+  "parent": null,
+  "menuOrder": 0,
+  "isSticky": false,
+  "excerpt": "A short summary",
   "eddData": {
     "price": "29.00",
     "sku": "MY-PLUGIN",
@@ -125,18 +181,44 @@ Each extracted item has this structure:
 }
 ```
 
-`eddData` is `null` for non-EDD post types. `meta` and `taxonomies` are omitted when **Include metadata** is unchecked.
+`eddData` is `null` for non-EDD post types. `meta` and `taxonomies` are emptied when **Include taxonomies & meta** is unchecked, and the ID/slug/author group is omitted when **Include IDs** is unchecked.
+
+The same product as TOON, grouped by post type:
+
+```
+download[1]{title,status,wordCount,slug,postId,link,price,sku,download_category,content}:
+  My Plugin,publish,42,my-plugin,20,"https://example.com/downloads/my-plugin/","29.00",MY-PLUGIN,Plugins,Plugin description text...
+```
+
+---
+
+## Why is my 30MB export only 9MB of output?
+
+That is normal, and mostly not data loss. A WXR file is heavily padded:
+
+- **XML tags and CDATA wrappers** — every field is wrapped in `<wp:post_type><![CDATA[...]]></wp:post_type>`. The scaffolding is often a third of the file.
+- **HTML markup** — `<div class="...">` wrappers, inline styles and block comments vanish when HTML is stripped, while every readable word survives.
+- **Page-builder meta** — a single Elementor layout blob can outweigh the page's actual text several times over.
+- **SEO and internal meta** — Yoast/Rank Math fields, `_edit_lock`, transients and menu plumbing. The database talking to itself.
+
+With the stock settings no *items* are removed at all — every post type, revision and attachment comes through, and the shrinkage above is all padding and per-field cleaning. The app shows a **skip report** after parsing that breaks down exactly how many items were dropped and why, so you can confirm nothing you wanted was removed. If a number looks wrong, untick the matching option and parse again.
 
 ---
 
 ## EDD Post Types
 
-| Post Type | Badge | `eddData` fields |
-|-----------|-------|------------------|
-| `download` | Product | `price`, `sku`, `downloadLimit`, `productNotes`, `files` |
-| `edd_payment` | Order | `total`, `gateway`, `userEmail`, `transactionId`, `paymentStatus`, `customerId`, `paymentMeta` |
-| `edd_license` | License | `licenseKey`, `status`, `expiration`, `downloadId`, `paymentId` |
-| `edd_log` | Log | *(raw meta only)* |
+**All EDD data is preserved unconditionally.** EDD post types bypass every automatic skip, and every EDD meta key survives every drop rule — including "Serialized PHP meta" and any meta size cap. The only way to exclude them is to pick a different post type in the filter dropdown.
+
+| Post Type | `eddData` fields |
+|-----------|------------------|
+| `download` | `price`, `variablePricing`, `variablePrices`, `defaultPriceId`, `sku`, `sales`, `earnings`, `downloadLimit`, `bundledProducts`, `buttonBehavior`, `hideButton`, `productType`, `productNotes`, `files` |
+| `edd_payment` | `total`, `subtotal`, `tax`, `discount`, `currency`, `gateway`, `mode`, `number`, `purchaseKey`, `userEmail`, `userId`, `userIp`, `transactionId`, `paymentStatus`, `customerId`, `completedDate`, `unlimitedDownloads`, `paymentMeta` |
+| `edd_license` | `licenseKey`, `status`, `expiration`, `downloadId`, `priceId`, `paymentId`, `customerId`, `activationLimit`, `activationCount`, `activeSites` |
+| `edd_discount` | `code`, `amount`, `discountType`, `uses`, `maxUses`, `minPrice`, `startDate`, `expiration`, `productReqs` |
+| `edd_log` | `logType`, `paymentId`, `priceId`, `customerId`, `userInfo`, `ip`, `file` |
+| any other `edd_*` | *(all EDD meta, under `other`)* |
+
+Every EDD meta key with no named field above is kept verbatim under `eddData.other`, so add-on fields (Software Licensing, Recurring, Commissions) are never lost to an incomplete list.
 
 ---
 
@@ -286,14 +368,17 @@ xml-parser/
 └── src/
     ├── main.jsx        # React root
     ├── index.css       # Global styles + Paper Design tokens
-    ├── App.jsx         # Main component + all parsing logic
-    └── App.module.css  # CSS Modules — Paper Design system
+    ├── App.jsx         # UI and all React state
+    ├── App.module.css  # CSS Modules — Paper Design system
+    ├── wxr.js          # WXR parsing, cleaning, exclusion rules, output projections
+    ├── toon.js         # Standalone TOON encoder (no DOM, no React)
+    └── hints.js        # Tooltip copy for every option
 ```
 
 ---
 
 ## Tech Stack
 
-- **React 18** with Vite
+- **React 19** with Vite
 - **CSS Modules** — Paper Design system (Roboto, Montserrat, PT Mono)
 - No runtime dependencies beyond React — parsing uses the native browser `DOMParser`

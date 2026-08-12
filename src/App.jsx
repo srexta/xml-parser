@@ -1,61 +1,13 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useMemo } from 'react'
 import styles from './App.module.css'
+import { encodeToon } from './toon.js'
+import { DEFAULT_OPTIONS, EDD_TYPES, parseWxr, toMarkdown, toToonPayload } from './wxr.js'
+import { HINTS } from './hints.js'
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function stripHTML(html) {
-  const div = document.createElement('div')
-  div.innerHTML = html
-  return div.textContent || div.innerText || ''
-}
-
-function removeShortcodes(text) {
-  return text.replace(/\[\/?[a-z]+[^\]]*\]/gi, '')
-}
-
-function cleanWhitespace(text) {
-  return text.trim().replace(/\s+/g, ' ')
-}
-
-function countWords(text) {
-  return text.trim() ? text.trim().split(/\s+/).length : 0
-}
-
-// Build EDD-specific structured data from raw postmeta
-function buildEddData(type, meta) {
-  if (type === 'download') {
-    return {
-      price: meta['_edd_price'] ?? meta['edd_price'] ?? null,
-      sku: meta['_edd_sku'] ?? null,
-      downloadLimit: meta['_edd_download_limit'] ?? null,
-      productNotes: meta['_edd_product_notes'] ?? null,
-      files: meta['_edd_product_files'] ?? null,
-    }
-  }
-  if (type === 'edd_payment') {
-    return {
-      total: meta['_edd_payment_total'] ?? null,
-      gateway: meta['_edd_payment_gateway'] ?? null,
-      userEmail: meta['_edd_payment_user_email'] ?? null,
-      transactionId: meta['_edd_payment_transaction_id'] ?? null,
-      paymentStatus: meta['_edd_payment_status'] ?? null,
-      customerId: meta['_edd_payment_customer_id'] ?? null,
-      paymentMeta: meta['_edd_payment_meta'] ?? null,
-    }
-  }
-  if (type === 'edd_license') {
-    return {
-      licenseKey: meta['_edd_license_key'] ?? null,
-      status: meta['_edd_license_status'] ?? null,
-      expiration: meta['_edd_license_expiration'] ?? null,
-      downloadId: meta['_edd_license_download_id'] ?? null,
-      paymentId: meta['_edd_license_payment_id'] ?? null,
-    }
-  }
-  return null
-}
-
-const EDD_TYPES = new Set(['download', 'edd_payment', 'edd_license', 'edd_log'])
+// Rendering the full output of a large export freezes the tab, so the on-screen
+// text is capped. Downloads and clipboard always use the complete data.
+const PREVIEW_ITEM_LIMIT = 100
+const TEXT_DISPLAY_LIMIT = 300_000
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
@@ -68,9 +20,28 @@ function StatBox({ number, label }) {
   )
 }
 
-function Checkbox({ id, label, checked, onChange }) {
+// Hover or keyboard-focus to reveal. Sits outside the <label> so clicking it
+// cannot toggle the checkbox it describes.
+function Hint({ text, align = 'left' }) {
   return (
-    <label className={styles.checkboxItem} htmlFor={id}>
+    <span
+      className={styles.hint}
+      tabIndex={0}
+      role="button"
+      aria-label={text}
+      onClick={(e) => e.preventDefault()}
+    >
+      <span aria-hidden="true">?</span>
+      <span className={`${styles.hintBubble} ${align === 'right' ? styles.hintBubble_right : ''}`}>
+        {text}
+      </span>
+    </span>
+  )
+}
+
+function Checkbox({ id, label, hint, checked, onChange, align }) {
+  return (
+    <div className={styles.checkboxItem}>
       <input
         type="checkbox"
         id={id}
@@ -78,8 +49,9 @@ function Checkbox({ id, label, checked, onChange }) {
         onChange={(e) => onChange(e.target.checked)}
         className={styles.checkbox}
       />
-      <span className={styles.checkboxLabel}>{label}</span>
-    </label>
+      <label className={styles.checkboxLabel} htmlFor={id}>{label}</label>
+      {hint && <Hint text={hint} align={align} />}
+    </div>
   )
 }
 
@@ -115,7 +87,9 @@ function EddFields({ eddData }) {
       {fields.map(([key, val]) => (
         <div key={key} className={styles.eddMetaRow}>
           <span className={styles.eddMetaKey}>{key}</span>
-          <span className={styles.eddMetaVal}>{String(val).substring(0, 120)}{String(val).length > 120 ? '…' : ''}</span>
+          <span className={styles.eddMetaVal}>
+            {String(val).substring(0, 120)}{String(val).length > 120 ? '…' : ''}
+          </span>
         </div>
       ))}
     </div>
@@ -124,9 +98,16 @@ function EddFields({ eddData }) {
 
 function PreviewTab({ posts }) {
   if (!posts.length) return <p className={styles.empty}>No posts to preview.</p>
+  const shown = posts.slice(0, PREVIEW_ITEM_LIMIT)
   return (
     <div>
-      {posts.map((post, i) => (
+      {posts.length > shown.length && (
+        <p className={styles.truncNote}>
+          Showing the first {PREVIEW_ITEM_LIMIT.toLocaleString()} of {posts.length.toLocaleString()} items.
+          Downloads include everything.
+        </p>
+      )}
+      {shown.map((post, i) => (
         <div key={i} className={`${styles.postItem} ${EDD_TYPES.has(post.type) ? styles.postItem_edd : ''}`}>
           <div className={styles.postTitleRow}>
             <TypeBadge type={post.type} />
@@ -161,41 +142,69 @@ function PreviewTab({ posts }) {
   )
 }
 
-function JsonTab({ posts }) {
+function TextTab({ text, className }) {
+  const truncated = text.length > TEXT_DISPLAY_LIMIT
   return (
-    <pre className={styles.jsonOutput}>
-      {JSON.stringify(posts, null, 2)}
-    </pre>
+    <>
+      {truncated && (
+        <p className={styles.truncNote}>
+          Preview truncated to {(TEXT_DISPLAY_LIMIT / 1000).toLocaleString()}k of{' '}
+          {text.length.toLocaleString()} characters. Downloads include everything.
+        </p>
+      )}
+      <pre className={className}>{truncated ? text.slice(0, TEXT_DISPLAY_LIMIT) : text}</pre>
+    </>
   )
-}
-
-function MarkdownTab({ posts }) {
-  const md = posts.map(p => {
-    const lines = [
-      `# ${p.title}`,
-      '',
-      `**URL:** ${p.link}`,
-      `**Status:** ${p.status}  |  **Type:** ${p.type}`,
-      `**Published:** ${p.pubDate}`,
-    ]
-    if (p.eddData) {
-      const eddLines = Object.entries(p.eddData)
-        .filter(([, v]) => v !== null)
-        .map(([k, v]) => `**${k}:** ${v}`)
-      if (eddLines.length) lines.push('', ...eddLines)
-    }
-    if (p.content) lines.push('', p.content)
-    lines.push('', '---')
-    return lines.join('\n')
-  }).join('\n\n')
-
-  return <div className={styles.markdownOutput}>{md}</div>
 }
 
 // ─── Main App ─────────────────────────────────────────────────────────────────
 
-const TABS = ['preview', 'json', 'markdown']
-const TAB_LABELS = { preview: 'Preview', json: 'JSON Output', markdown: 'Markdown' }
+const TABS = ['preview', 'json', 'toon', 'markdown']
+const TAB_LABELS = { preview: 'Preview', json: 'JSON', toon: 'TOON', markdown: 'Markdown' }
+
+// [optionKey, label] — the key is also the checkbox id and the HINTS lookup.
+// Ticking anything on the left adds it to the output; ticking anything on the
+// right takes it away. Every key here must exist in DEFAULT_OPTIONS.
+const INCLUDE_OPTIONS = [
+  ['includeIds', 'IDs, slug, author, dates'],
+  ['includeExcerpt', 'Excerpts'],
+  ['includeMetadata', 'Taxonomies & custom fields'],
+  ['includeComments', 'Approved comments'],
+  ['includeAttachments', 'Attachments (media library)'],
+  ['includeRevisions', 'Revisions'],
+  ['includeEmptyContent', 'Items with no content'],
+]
+
+const EXCLUDE_OPTIONS = [
+  ['stripHtml', 'HTML tags, scripts & styles'],
+  ['removeShortcodes', 'Shortcodes'],
+  ['cleanWhitespace', 'Extra whitespace'],
+  ['stripDataUris', 'Base64 images'],
+  ['dropBuilderMeta', 'Page-builder meta'],
+  ['dropSeoMeta', 'SEO plugin meta'],
+  ['dropInternalMeta', 'WordPress internal meta'],
+  ['dropSerializedMeta', 'Serialized PHP meta'],
+  ['dropNoiseTypes', 'Menus, templates & editor scaffolding'],
+]
+
+const SKIP_LABELS = {
+  attachment: 'attachments',
+  revision: 'revisions',
+  noiseType: 'menus / templates / editor scaffolding',
+  status: 'filtered by status',
+  type: 'filtered by type',
+  empty: 'no title, content or meta',
+  emptyContent: 'empty content',
+}
+
+function downloadBlob(text, filename, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
 
 export default function App() {
   const fileInputRef = useRef(null)
@@ -204,19 +213,11 @@ export default function App() {
   const [status, setStatus] = useState(null)
   const [parsedData, setParsedData] = useState([])
   const [detectedTypes, setDetectedTypes] = useState([])
+  const [skipReport, setSkipReport] = useState(null)
   const [activeTab, setActiveTab] = useState('preview')
   const [isParsing, setIsParsing] = useState(false)
 
-  // Options
-  const [opts, setOpts] = useState({
-    stripHtml: true,
-    removeShortcodes: true,
-    cleanWhitespace: true,
-    includeMetadata: true,
-    includeAttachments: false,  // excluded by default
-  })
-
-  // Filters
+  const [opts, setOpts] = useState(DEFAULT_OPTIONS)
   const [postStatus, setPostStatus] = useState('')
   const [postType, setPostType] = useState('')
 
@@ -225,9 +226,24 @@ export default function App() {
 
   // ── Stats ──
   const totalWords = parsedData.reduce((s, p) => s + p.wordCount, 0)
-  const uniqueTypes = new Set(parsedData.map(p => p.type))
+  const uniqueTypes = new Set(parsedData.map((p) => p.type))
   const allTaxonomyTerms = new Set(
-    parsedData.flatMap(p => p.taxonomies ? Object.values(p.taxonomies).flat() : [])
+    parsedData.flatMap((p) => (p.taxonomies ? Object.values(p.taxonomies).flat() : []))
+  )
+
+  // Serialising 9MB of JSON is slow enough to notice, so only build the format
+  // the user is actually looking at, and only when the data changes.
+  const jsonText = useMemo(
+    () => (activeTab === 'json' ? JSON.stringify(parsedData, null, 2) : ''),
+    [parsedData, activeTab]
+  )
+  const toonText = useMemo(
+    () => (activeTab === 'toon' ? encodeToon(toToonPayload(parsedData)) : ''),
+    [parsedData, activeTab]
+  )
+  const markdownText = useMemo(
+    () => (activeTab === 'markdown' ? toMarkdown(parsedData) : ''),
+    [parsedData, activeTab]
   )
 
   // ── Drag & drop ──
@@ -242,17 +258,18 @@ export default function App() {
     e.preventDefault()
     setIsDragging(false)
     const file = e.dataTransfer.files[0]
-    if (file) applyFile(file)
+    if (file) {
+      setFileName(file.name)
+      fileInputRef.current._file = file
+    }
   }, [])
-
-  function applyFile(file) {
-    setFileName(file.name)
-    fileInputRef.current._file = file
-  }
 
   function handleFileChange(e) {
     const file = e.target.files[0]
-    if (file) setFileName(file.name)
+    if (file) {
+      setFileName(file.name)
+      fileInputRef.current._file = null
+    }
   }
 
   // ── Parse ──
@@ -269,11 +286,9 @@ export default function App() {
     const reader = new FileReader()
     reader.onload = (e) => {
       try {
-        const xmlContent = e.target.result
-        const parser = new DOMParser()
-        const xmlDoc = parser.parseFromString(xmlContent, 'text/xml')
+        const xmlDoc = new DOMParser().parseFromString(e.target.result, 'text/xml')
 
-        // Only block if truly unrecoverable — EDD CDATA can trigger false parsererror
+        // Only block if truly unrecoverable — EDD CDATA can trigger a false parsererror.
         const hasParseError = xmlDoc.getElementsByTagName('parsererror').length > 0
         const hasChannel = xmlDoc.getElementsByTagName('channel').length > 0
         if (hasParseError && !hasChannel) {
@@ -282,116 +297,56 @@ export default function App() {
           return
         }
 
-        const results = []
-        const items = xmlDoc.getElementsByTagName('item')
+        const { items, detectedTypes: found, skipped, totalItems } = parseWxr(xmlDoc, {
+          ...opts,
+          postStatus,
+          postType,
+        })
 
-        // Auto-detect all post types present in the XML
-        const foundTypes = new Set()
-        for (const item of items) {
-          const t = item.getElementsByTagName('wp:post_type')[0]?.textContent
-          if (t) foundTypes.add(t)
-        }
-        setDetectedTypes([...foundTypes].sort())
-
-        for (const item of items) {
-          const title = item.getElementsByTagName('title')[0]?.textContent || ''
-          const link = item.getElementsByTagName('link')[0]?.textContent || ''
-          const pubDate = item.getElementsByTagName('pubDate')[0]?.textContent || ''
-          const itemStatus = item.getElementsByTagName('wp:status')[0]?.textContent || 'publish'
-          const type = item.getElementsByTagName('wp:post_type')[0]?.textContent || 'post'
-          let content = item.getElementsByTagName('content:encoded')[0]?.textContent || ''
-
-          // Skip attachments unless explicitly included
-          if (type === 'attachment' && !opts.includeAttachments) continue
-
-          if (postStatus && itemStatus !== postStatus) continue
-          if (postType && type !== postType) continue
-
-          if (opts.stripHtml) content = stripHTML(content)
-          if (opts.removeShortcodes) content = removeShortcodes(content)
-          if (opts.cleanWhitespace) content = cleanWhitespace(content)
-
-          // Extract all taxonomies grouped by domain attribute
-          const taxonomies = {}
-          for (const c of Array.from(item.getElementsByTagName('category'))) {
-            const domain = c.getAttribute('domain') || 'category'
-            if (!taxonomies[domain]) taxonomies[domain] = []
-            const term = c.textContent.trim()
-            if (term) taxonomies[domain].push(term)
-          }
-
-          // Extract all wp:postmeta key/value pairs
-          const meta = {}
-          for (const m of Array.from(item.getElementsByTagName('wp:postmeta'))) {
-            const key = m.getElementsByTagName('wp:meta_key')[0]?.textContent
-            const val = m.getElementsByTagName('wp:meta_value')[0]?.textContent
-            if (key) meta[key] = val ?? ''
-          }
-
-          // Require at least a title, some content, or postmeta to be worth keeping
-          const hasData = title.trim() || content.trim() || Object.keys(meta).length > 0
-          if (!hasData) continue
-
-          const eddData = buildEddData(type, meta)
-
-          const entry = {
-            title,
-            link,
-            pubDate,
-            status: itemStatus,
-            type,
-            content,
-            wordCount: countWords(content),
-            eddData,
-          }
-
-          if (opts.includeMetadata) {
-            entry.taxonomies = taxonomies
-            // Backwards-compatible aliases
-            entry.categories = taxonomies['category'] ?? []
-            entry.tags = taxonomies['post_tag'] ?? []
-            entry.meta = meta
-          } else {
-            entry.taxonomies = {}
-            entry.categories = []
-            entry.tags = []
-          }
-
-          results.push(entry)
-        }
-
-        setParsedData(results)
+        setDetectedTypes(found)
+        setParsedData(items)
+        setSkipReport({ ...skipped, totalItems, kept: items.length })
         setActiveTab('preview')
-        setStatus({ message: `Successfully parsed ${results.length} item${results.length !== 1 ? 's' : ''} across ${foundTypes.size} post type${foundTypes.size !== 1 ? 's' : ''}.`, type: 'success' })
+        setStatus({
+          message: `Parsed ${items.length.toLocaleString()} of ${totalItems.toLocaleString()} items across ${found.length} post type${found.length !== 1 ? 's' : ''}.`,
+          type: 'success',
+        })
       } catch (err) {
         setStatus({ message: `Error: ${err.message}`, type: 'error' })
       } finally {
         setIsParsing(false)
       }
     }
+    reader.onerror = () => {
+      setStatus({ message: 'Could not read the file.', type: 'error' })
+      setIsParsing(false)
+    }
     reader.readAsText(file)
   }
 
-  // ── Download ──
+  const dateStamp = () => new Date().toISOString().split('T')[0]
+
   function downloadJSON() {
-    const blob = new Blob([JSON.stringify(parsedData, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `wordpress-content-${new Date().toISOString().split('T')[0]}.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(JSON.stringify(parsedData, null, 2), `wordpress-content-${dateStamp()}.json`, 'application/json')
   }
 
-  // ── Copy ──
-  function copyToClipboard() {
-    navigator.clipboard.writeText(JSON.stringify(parsedData, null, 2)).then(() => {
-      setStatus({ message: 'JSON copied to clipboard!', type: 'success' })
-    })
+  function downloadTOON() {
+    downloadBlob(encodeToon(toToonPayload(parsedData)), `wordpress-content-${dateStamp()}.toon`, 'text/plain')
+  }
+
+  function copyActive() {
+    const text =
+      activeTab === 'toon' ? encodeToon(toToonPayload(parsedData))
+      : activeTab === 'markdown' ? toMarkdown(parsedData)
+      : JSON.stringify(parsedData, null, 2)
+    navigator.clipboard.writeText(text).then(
+      () => setStatus({ message: `${TAB_LABELS[activeTab] === 'Preview' ? 'JSON' : TAB_LABELS[activeTab]} copied to clipboard.`, type: 'success' }),
+      () => setStatus({ message: 'Clipboard copy was blocked by the browser.', type: 'error' })
+    )
   }
 
   function setOpt(key, val) {
-    setOpts(prev => ({ ...prev, [key]: val }))
+    setOpts((prev) => ({ ...prev, [key]: val }))
   }
 
   return (
@@ -399,7 +354,10 @@ export default function App() {
       {/* Header */}
       <div className={styles.header}>
         <h1 className={styles.title}>WordPress XML Extractor</h1>
-        <p className={styles.subtitle}>Strip WordPress XML exports and prepare clean content for LLMs — supports all post types, EDD products, orders &amp; licenses</p>
+        <p className={styles.subtitle}>
+          Strip WordPress XML exports and prepare clean content for LLMs — supports all post types,
+          EDD products, orders &amp; licenses
+        </p>
       </div>
 
       {/* Upload */}
@@ -439,23 +397,55 @@ export default function App() {
         </div>
       </div>
 
-      {/* Options */}
-      <section className={styles.section}>
-        <div className={styles.sectionTitle}>Extraction Options</div>
-        <div className={styles.checkboxGrid}>
-          <Checkbox id="stripHtml" label="Strip HTML tags" checked={opts.stripHtml} onChange={v => setOpt('stripHtml', v)} />
-          <Checkbox id="removeShortcodes" label="Remove shortcodes" checked={opts.removeShortcodes} onChange={v => setOpt('removeShortcodes', v)} />
-          <Checkbox id="cleanWhitespace" label="Clean whitespace" checked={opts.cleanWhitespace} onChange={v => setOpt('cleanWhitespace', v)} />
-          <Checkbox id="includeMetadata" label="Include metadata" checked={opts.includeMetadata} onChange={v => setOpt('includeMetadata', v)} />
-          <Checkbox id="includeAttachments" label="Include attachments" checked={opts.includeAttachments} onChange={v => setOpt('includeAttachments', v)} />
-        </div>
-      </section>
+      {/* Include on the left, exclude on the right */}
+      <div className={styles.optionColumns}>
+        <section className={`${styles.section} ${styles.section_include}`}>
+          <div className={styles.sectionTitle}>
+            <span className={styles.sectionMark} aria-hidden="true">+</span> Include
+          </div>
+          <p className={styles.sectionNote}>Tick to add these to the output.</p>
+          <div className={styles.checkboxList}>
+            {INCLUDE_OPTIONS.map(([key, label]) => (
+              <Checkbox
+                key={key}
+                id={key}
+                label={label}
+                hint={HINTS[key]}
+                checked={opts[key]}
+                onChange={(v) => setOpt(key, v)}
+              />
+            ))}
+          </div>
+        </section>
+
+        <section className={`${styles.section} ${styles.section_exclude}`}>
+          <div className={styles.sectionTitle}>
+            <span className={styles.sectionMark} aria-hidden="true">−</span> Exclude
+          </div>
+          <p className={styles.sectionNote}>Tick to strip these out.</p>
+          <div className={styles.checkboxList}>
+            {EXCLUDE_OPTIONS.map(([key, label]) => (
+              <Checkbox
+                key={key}
+                id={key}
+                label={label}
+                hint={HINTS[key]}
+                checked={opts[key]}
+                onChange={(v) => setOpt(key, v)}
+                align="right"
+              />
+            ))}
+          </div>
+        </section>
+      </div>
 
       {/* Filters */}
       <div className={styles.filters}>
         <div className={styles.filterGroup}>
-          <label className={styles.label} htmlFor="postStatus">Post Status</label>
-          <select id="postStatus" className={styles.select} value={postStatus} onChange={e => setPostStatus(e.target.value)}>
+          <label className={styles.label} htmlFor="postStatus">
+            Post Status <Hint text={HINTS.postStatus} />
+          </label>
+          <select id="postStatus" className={styles.select} value={postStatus} onChange={(e) => setPostStatus(e.target.value)}>
             <option value="">All</option>
             <option value="publish">Published</option>
             <option value="draft">Drafts</option>
@@ -463,51 +453,40 @@ export default function App() {
           </select>
         </div>
         <div className={styles.filterGroup}>
-          <label className={styles.label} htmlFor="postType">Post Type</label>
-          <select id="postType" className={styles.select} value={postType} onChange={e => setPostType(e.target.value)}>
+          <label className={styles.label} htmlFor="postType">
+            Post Type <Hint text={HINTS.postType} align="right" />
+          </label>
+          <select id="postType" className={styles.select} value={postType} onChange={(e) => setPostType(e.target.value)}>
             <option value="">All Types</option>
             {detectedTypes.length > 0
-              ? detectedTypes.map(t => (
-                  <option key={t} value={t}>{t}</option>
-                ))
+              ? detectedTypes.map((t) => <option key={t} value={t}>{t}</option>)
               : (
                 <>
                   <option value="post">post</option>
                   <option value="page">page</option>
                 </>
-              )
-            }
+              )}
           </select>
         </div>
       </div>
 
       {/* Actions */}
       <div className={styles.actions}>
-        <button
-          className={`${styles.btn} ${styles.btn_primary}`}
-          onClick={parseXML}
-          disabled={isParsing || !hasFile}
-        >
+        <button className={`${styles.btn} ${styles.btn_primary}`} onClick={parseXML} disabled={isParsing || !hasFile}>
           {isParsing ? <span className={styles.spinner} /> : null}
           {isParsing ? 'Parsing…' : 'Parse XML'}
         </button>
-        <button
-          className={`${styles.btn} ${styles.btn_secondary}`}
-          onClick={downloadJSON}
-          disabled={!hasResults}
-        >
+        <button className={`${styles.btn} ${styles.btn_secondary}`} onClick={downloadJSON} disabled={!hasResults}>
           Download JSON
         </button>
-        <button
-          className={`${styles.btn} ${styles.btn_ghost}`}
-          onClick={copyToClipboard}
-          disabled={!hasResults}
-        >
-          Copy to Clipboard
+        <button className={`${styles.btn} ${styles.btn_secondary}`} onClick={downloadTOON} disabled={!hasResults}>
+          Download TOON
+        </button>
+        <button className={`${styles.btn} ${styles.btn_ghost}`} onClick={copyActive} disabled={!hasResults}>
+          Copy
         </button>
       </div>
 
-      {/* Status */}
       <StatusAlert status={status} />
 
       {/* Stats */}
@@ -520,11 +499,33 @@ export default function App() {
         </div>
       )}
 
+      {/* Where the dropped items went — answers "did it lose my data?" */}
+      {skipReport && skipReport.totalItems > skipReport.kept && (
+        <div className={styles.skipReport}>
+          <div className={styles.sectionTitle}>
+            Skipped {(skipReport.totalItems - skipReport.kept).toLocaleString()} of{' '}
+            {skipReport.totalItems.toLocaleString()} items
+          </div>
+          <ul className={styles.skipList}>
+            {Object.entries(SKIP_LABELS).map(([key, label]) =>
+              skipReport[key] > 0 ? (
+                <li key={key}>
+                  <strong>{skipReport[key].toLocaleString()}</strong> {label}
+                </li>
+              ) : null
+            )}
+            {skipReport.metaDropped > 0 && (
+              <li><strong>{skipReport.metaDropped.toLocaleString()}</strong> meta fields dropped as noise</li>
+            )}
+          </ul>
+        </div>
+      )}
+
       {/* Output */}
       {hasResults && (
         <div className={styles.output}>
           <div className={styles.tabs}>
-            {TABS.map(tab => (
+            {TABS.map((tab) => (
               <button
                 key={tab}
                 className={`${styles.tabBtn} ${activeTab === tab ? styles.tabBtn_active : ''}`}
@@ -535,10 +536,13 @@ export default function App() {
             ))}
           </div>
 
+          {HINTS[activeTab] && <p className={styles.tabHint}>{HINTS[activeTab]}</p>}
+
           <div className={styles.tabPanel}>
             {activeTab === 'preview' && <PreviewTab posts={parsedData} />}
-            {activeTab === 'json' && <JsonTab posts={parsedData} />}
-            {activeTab === 'markdown' && <MarkdownTab posts={parsedData} />}
+            {activeTab === 'json' && <TextTab text={jsonText} className={styles.jsonOutput} />}
+            {activeTab === 'toon' && <TextTab text={toonText} className={styles.jsonOutput} />}
+            {activeTab === 'markdown' && <TextTab text={markdownText} className={styles.markdownOutput} />}
           </div>
         </div>
       )}
